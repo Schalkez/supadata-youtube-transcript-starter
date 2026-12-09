@@ -68,8 +68,9 @@ export function formatTranscriptAsSrt(chunks: readonly TranscriptChunk[]): strin
   for (const chunk of chunks) {
     const text = chunk.text.replace(/\s+/g, " ").trim();
     if (!text) continue;
-    const startMs = Math.max(0, Math.round(chunk.offset));
-    const durMs = chunk.duration > 0 ? Math.round(chunk.duration) : 2500;
+    const startMs = Number.isFinite(chunk.offset) ? Math.max(0, Math.round(chunk.offset)) : 0;
+    const durMs =
+      Number.isFinite(chunk.duration) && chunk.duration > 0 ? Math.round(chunk.duration) : 2500;
     const endMs = startMs + durMs;
     lines.push(`${cueIndex}\n${formatSrtTimestamp(startMs)} --> ${formatSrtTimestamp(endMs)}\n${text}`);
     cueIndex += 1;
@@ -77,16 +78,41 @@ export function formatTranscriptAsSrt(chunks: readonly TranscriptChunk[]): strin
   return lines.join("\n\n");
 }
 
+function normalizeVideoUrl(rawUrl: string): string {
+  const url = rawUrl.trim();
+  if (!url) {
+    throw new Error("A non-empty video URL is required.");
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error(`Invalid video URL: ${url}`);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("Video URL must use http:// or https://.");
+  }
+  return url;
+}
+
 export async function fetchTranscriptWithPolling(
   client: Pick<SupadataTranscriptClient, "transcript">,
   options: FetchTranscriptOptions,
 ): Promise<Transcript> {
+  const url = normalizeVideoUrl(options.url);
+
   const pollIntervalMs = options.pollIntervalMs ?? 1500;
+  if (!Number.isFinite(pollIntervalMs) || pollIntervalMs < 0) {
+    throw new Error("pollIntervalMs must be a finite number >= 0.");
+  }
   const maxPollAttempts = options.maxPollAttempts ?? 20;
+  if (!Number.isInteger(maxPollAttempts) || maxPollAttempts < 1) {
+    throw new Error("maxPollAttempts must be an integer >= 1.");
+  }
   const sleep = options.sleep ?? defaultSleep;
 
   const initial = await client.transcript({
-    url: options.url,
+    url,
     lang: options.lang,
     mode: options.mode ?? "auto",
     text: options.text ?? false,
@@ -99,7 +125,10 @@ export async function fetchTranscriptWithPolling(
   for (let attempt = 0; attempt < maxPollAttempts; attempt += 1) {
     await sleep(pollIntervalMs);
     const job = await client.transcript.getJobStatus(initial.jobId);
-    if (job.status === "completed" && job.result) {
+    if (job.status === "completed") {
+      if (!job.result) {
+        throw new Error(`Supadata transcript job ${initial.jobId} completed without a result`);
+      }
       return job.result;
     }
     if (job.status === "failed") {
@@ -119,9 +148,10 @@ export async function fetchVideoPackage(
   client: SupadataTranscriptClient,
   options: Omit<FetchTranscriptOptions, "text">,
 ): Promise<VideoTranscriptPackage> {
+  const url = normalizeVideoUrl(options.url);
   const [metadata, transcript] = await Promise.all([
-    client.metadata({ url: options.url }),
-    fetchTranscriptWithPolling(client, { ...options, text: false }),
+    client.metadata({ url }),
+    fetchTranscriptWithPolling(client, { ...options, url, text: false }),
   ]);
 
   const srt = Array.isArray(transcript.content) ? formatTranscriptAsSrt(transcript.content) : "";

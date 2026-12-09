@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import { SupadataError, type Transcript } from "@supadata/js";
+import { loadDotEnv, parseCliArgs } from "../src/cli.js";
 import {
   createSupadataClient,
   fetchTranscriptWithPolling,
@@ -14,7 +18,7 @@ describe("supadata-youtube-transcript-starter", () => {
     assert.throws(() => createSupadataClient(""), /Missing SUPADATA_API_KEY/);
   });
 
-  it("formats millisecond timestamps and SRT cues cleanly", () => {
+  it("formats millisecond timestamps and SRT cues cleanly, including non-finite values", () => {
     assert.equal(formatSrtTimestamp(-50), "00:00:00,000");
     assert.equal(formatSrtTimestamp(3_661_045), "01:01:01,045");
 
@@ -22,6 +26,7 @@ describe("supadata-youtube-transcript-starter", () => {
       { text: "  Hello   world ", offset: 1200, duration: 2400, lang: "en" },
       { text: "   ", offset: 4000, duration: 1000, lang: "en" },
       { text: "Second line", offset: 5000, duration: 0, lang: "en" },
+      { text: "Recovered timing", offset: Number.NaN, duration: Number.NaN, lang: "en" },
     ]);
 
     assert.equal(
@@ -29,8 +34,30 @@ describe("supadata-youtube-transcript-starter", () => {
       [
         "1\n00:00:01,200 --> 00:00:03,600\nHello world",
         "2\n00:00:05,000 --> 00:00:07,500\nSecond line",
+        "3\n00:00:00,000 --> 00:00:02,500\nRecovered timing",
       ].join("\n\n"),
     );
+  });
+
+  it("rejects empty or invalid video URLs before calling the API", async () => {
+    let called = false;
+    const transcriptFn = Object.assign(
+      async () => {
+        called = true;
+        return { lang: "en", availableLangs: ["en"], content: [] };
+      },
+      { getJobStatus: async () => ({ status: "active" as const, result: null }) },
+    );
+
+    await assert.rejects(
+      () => fetchTranscriptWithPolling({ transcript: transcriptFn }, { url: "   " }),
+      /non-empty video URL/,
+    );
+    await assert.rejects(
+      () => fetchTranscriptWithPolling({ transcript: transcriptFn }, { url: "ftp://example.com/v" }),
+      /http:\/\/ or https:\/\//,
+    );
+    assert.equal(called, false);
   });
 
   it("returns synchronous Transcript immediately without polling", async () => {
@@ -86,6 +113,31 @@ describe("supadata-youtube-transcript-starter", () => {
 
     assert.equal(polls, 2);
     assert.deepEqual(result, sample);
+  });
+
+  it("fails immediately when a completed job has no result", async () => {
+    let polls = 0;
+    const transcriptFn = Object.assign(async () => ({ jobId: "job_empty" }), {
+      getJobStatus: async () => {
+        polls += 1;
+        return { status: "completed" as const, result: null };
+      },
+    });
+
+    await assert.rejects(
+      () =>
+        fetchTranscriptWithPolling(
+          { transcript: transcriptFn },
+          {
+            url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            pollIntervalMs: 1,
+            maxPollAttempts: 5,
+            sleep: async () => {},
+          },
+        ),
+      /completed without a result/,
+    );
+    assert.equal(polls, 1);
   });
 
   it("propagates SupadataError when async transcript job fails", async () => {
@@ -181,5 +233,44 @@ describe("supadata-youtube-transcript-starter", () => {
 
     assert.equal(pkg.metadata.title, "Sample Japanese Lesson");
     assert.equal(pkg.srt, "1\n00:00:01,000 --> 00:00:03,000\nおはようございます");
+  });
+
+  it("validates CLI arguments and rejects unknown flags or invalid values", () => {
+    const parsed = parseCliArgs([
+      "node",
+      "cli.js",
+      "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      "--lang=ja",
+      "--mode=native",
+      "--format=json",
+    ]);
+    assert.deepEqual(parsed, {
+      help: false,
+      url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      lang: "ja",
+      mode: "native",
+      format: "json",
+    });
+
+    assert.equal(parseCliArgs(["node", "cli.js", "--help"]).help, true);
+    assert.throws(() => parseCliArgs(["node", "cli.js", "https://example.com", "--mode=bogus"]), /Invalid --mode/);
+    assert.throws(() => parseCliArgs(["node", "cli.js", "https://example.com", "--format=xml"]), /Invalid --format/);
+    assert.throws(() => parseCliArgs(["node", "cli.js", "https://example.com", "--unknown"]), /Unknown option/);
+  });
+
+  it("loads SUPADATA_API_KEY from .env without overriding existing process.env", () => {
+    const dir = mkdtempSync(join(tmpdir(), "supadata-env-"));
+    try {
+      writeFileSync(
+        join(dir, ".env"),
+        '# comment\nSUPADATA_API_KEY="from_dotenv_file"\nEXISTING_KEY=ignored\n',
+      );
+      const env: NodeJS.ProcessEnv = { EXISTING_KEY: "from_shell" };
+      loadDotEnv(dir, env);
+      assert.equal(env.SUPADATA_API_KEY, "from_dotenv_file");
+      assert.equal(env.EXISTING_KEY, "from_shell");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

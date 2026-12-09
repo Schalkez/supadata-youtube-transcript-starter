@@ -24,11 +24,12 @@ npm install
 
 2. **Configure your API key**
 
-Get a free API key from [Supadata](https://supadata.ai/r/P163KRWS) and set it in your environment:
+Get a free API key from [Supadata](https://supadata.ai/r/P163KRWS) and set it in `.env` (loaded automatically by the CLI) or export it in your shell:
 
 ```bash
 cp .env.example .env
-export SUPADATA_API_KEY="your_supadata_api_key_here"
+# Then replace your_supadata_api_key_here inside .env
+# (or run: export SUPADATA_API_KEY="your_supadata_api_key_here")
 ```
 
 3. **Run the CLI**
@@ -73,6 +74,7 @@ console.log(pkg.srt);
 npm run typecheck   # Strict TypeScript check
 npm run build       # Compile src/ and test/ to dist/
 npm test            # Build and run unit tests
+npm run check       # Typecheck + build + unit tests
 ```
 
 ## License
