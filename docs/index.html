@@ -1,0 +1,448 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Building Resilient YouTube Transcript Extraction on Cloudflare Workers with Supadata</title>
+    <meta
+      name="description"
+      content="Step-by-step TypeScript guide for extracting timestamped YouTube transcripts, polling async jobId responses, exporting SRT subtitles, and caching at the edge on Cloudflare Workers with @supadata/js."
+    />
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #f8f6f1;
+        --surface: #ffffff;
+        --ink: #1e242b;
+        --muted: #5a6573;
+        --line: #e2ddd2;
+        --accent: #1d4ed8;
+        --code-bg: #161b22;
+        --code-ink: #e6edf3;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #111419;
+          --surface: #181c23;
+          --ink: #e9edf2;
+          --muted: #9aa6b5;
+          --line: #2a313c;
+          --accent: #60a5fa;
+          --code-bg: #0d1117;
+          --code-ink: #e6edf3;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        line-height: 1.7;
+        background: var(--bg);
+        color: var(--ink);
+        padding: 2rem 1rem 4rem;
+      }
+      main {
+        max-width: 780px;
+        margin: 0 auto;
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 2.25rem 2rem;
+      }
+      h1,
+      h2 {
+        line-height: 1.3;
+        letter-spacing: -0.015em;
+      }
+      h1 {
+        font-size: 1.95rem;
+        margin-top: 0;
+      }
+      h2 {
+        font-size: 1.35rem;
+        margin-top: 2.25rem;
+        padding-top: 1.25rem;
+        border-top: 1px solid var(--line);
+      }
+      a {
+        color: var(--accent);
+      }
+      blockquote {
+        margin: 1.25rem 0;
+        padding: 0.85rem 1rem;
+        border-left: 3px solid var(--accent);
+        background: color-mix(in srgb, var(--accent) 8%, transparent);
+        border-radius: 6px;
+        color: var(--muted);
+        font-size: 0.95rem;
+      }
+      pre {
+        background: var(--code-bg);
+        color: var(--code-ink);
+        padding: 1rem 1.15rem;
+        border-radius: 8px;
+        overflow-x: auto;
+        font-size: 0.88rem;
+        line-height: 1.55;
+      }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      }
+      :not(pre) > code {
+        background: color-mix(in srgb, var(--line) 55%, transparent);
+        padding: 0.12rem 0.35rem;
+        border-radius: 4px;
+        font-size: 0.9em;
+      }
+      footer {
+        margin-top: 2.5rem;
+        padding-top: 1.25rem;
+        border-top: 1px solid var(--line);
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1rem;
+        font-size: 0.9rem;
+        color: var(--muted);
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <article>
+        <h1>Building Resilient YouTube Transcript Extraction on Cloudflare Workers with Supadata</h1>
+
+        <blockquote>
+          <em>
+            Disclosure: Links to Supadata in this tutorial use my personal referral link (<a
+              href="https://supadata.ai/r/P163KRWS"
+              rel="sponsored noopener noreferrer"
+              target="_blank"
+              >https://supadata.ai/r/P163KRWS</a
+            >). If you sign up through it or if this tutorial qualifies for Supadata's developer
+            rewards program, I may receive API credits that help cover caption extraction on Washicho.
+          </em>
+        </blockquote>
+
+        <p>
+          If you have ever tried building a language-learning tool, AI summarizer, or search index
+          on top of YouTube videos, you have probably hit the same wall within hours of deploying to
+          production:
+          <strong
+            >local caption scrapers work on <code>localhost</code>, then immediately fail with
+            <code>429</code> or bot-challenge responses from cloud and edge IPs.</strong
+          >
+        </p>
+
+        <p>
+          When building <a href="https://washicho.com">Washicho</a> — a tactile Japanese learning
+          notebook where learners paste any YouTube URL to generate a synchronized Furigana, Pitch
+          Accent, Dictation, and Shadowing studio — we needed reliable, low-latency Japanese
+          caption extraction running inside Cloudflare Workers.
+        </p>
+
+        <p>
+          In this tutorial, you will build a clean, production-ready TypeScript pipeline using the
+          official <a href="https://www.npmjs.com/package/@supadata/js"><code>@supadata/js</code></a>
+          SDK that:
+        </p>
+
+        <ol>
+          <li>Extracts timestamped transcripts and video metadata from YouTube URLs.</li>
+          <li>Handles both synchronous transcript responses and asynchronous <code>jobId</code> polling for longer videos.</li>
+          <li>Formats millisecond cues into standard <code>.srt</code> subtitles.</li>
+          <li>Adds edge caching and structured error handling for production reliability.</li>
+        </ol>
+
+        <h2>Why Edge YouTube Scraping Breaks (and Why an API Tier Helps)</h2>
+
+        <p>
+          Cloudflare Workers run on shared edge IP ranges across hundreds of data centers. Calling
+          undocumented YouTube <code>watch</code> HTML or <code>player</code> endpoints directly from
+          edge workers often triggers rate limits, consent interstitials, or missing caption tracks.
+        </p>
+
+        <p>
+          Using a dedicated transcript API like
+          <a href="https://supadata.ai/r/P163KRWS" rel="sponsored noopener noreferrer" target="_blank"
+            >Supadata</a
+          >
+          as Tier 1 gives you:
+        </p>
+
+        <ul>
+          <li>
+            <strong>Consistent JSON responses</strong> with millisecond <code>offset</code> and
+            <code>duration</code> fields plus <code>availableLangs</code>.
+          </li>
+          <li>
+            <strong>Three extraction modes</strong>: <code>native</code> (existing captions only),
+            <code>auto</code> (existing captions with AI transcription fallback), and
+            <code>generate</code> (force AI transcription).
+          </li>
+          <li>
+            <strong>Async job support</strong> out of the box when a video is long or requires
+            generation.
+          </li>
+        </ul>
+
+        <h2>Step 1: Install <code>@supadata/js</code> and Configure Your API Key</h2>
+
+        <p>Initialize a TypeScript project and install the official SDK:</p>
+
+        <pre><code>mkdir supadata-transcript-demo &amp;&amp; cd supadata-transcript-demo
+npm init -y
+npm install @supadata/js
+npm install -D typescript @types/node</code></pre>
+
+        <p>
+          Never hardcode API keys in source files. Load your key from an environment variable
+          (<code>SUPADATA_API_KEY</code> locally, or <code>wrangler secret put</code> on Cloudflare
+          Workers):
+        </p>
+
+        <pre><code>export SUPADATA_API_KEY="your_supadata_api_key_here"</code></pre>
+
+        <h2>Step 2: Fetch Transcripts with Sync + Async Job Polling</h2>
+
+        <p>
+          Shorter videos with existing captions typically return a <code>Transcript</code> object
+          immediately. Longer videos or <code>mode: "generate"</code> requests can return
+          <code>{ jobId }</code> instead, which you poll with
+          <code>supadata.transcript.getJobStatus(jobId)</code>.
+        </p>
+
+        <p>Here is a complete, typed helper in <code>src/transcript.ts</code> that handles both paths cleanly:</p>
+
+        <pre><code>import {
+  Supadata,
+  SupadataError,
+  type Transcript,
+  type TranscriptChunk,
+} from "@supadata/js";
+
+export type TranscriptMode = "native" | "auto" | "generate";
+
+export function createClient(apiKey = process.env.SUPADATA_API_KEY): Supadata {
+  const key = apiKey?.trim();
+  if (!key) {
+    throw new Error("Missing SUPADATA_API_KEY environment variable.");
+  }
+  return new Supadata({ apiKey: key });
+}
+
+export async function fetchTranscriptWithPolling(
+  supadata: Supadata,
+  options: {
+    url: string;
+    lang?: string;
+    mode?: TranscriptMode;
+    pollIntervalMs?: number;
+    maxPollAttempts?: number;
+  },
+): Promise&lt;Transcript&gt; {
+  const url = options.url.trim();
+  if (!url) {
+    throw new Error("A non-empty video URL is required.");
+  }
+
+  const pollIntervalMs = options.pollIntervalMs ?? 1500;
+  const maxPollAttempts = options.maxPollAttempts ?? 20;
+
+  const initial = await supadata.transcript({
+    url,
+    lang: options.lang,
+    mode: options.mode ?? "auto",
+    text: false,
+  });
+
+  // Immediate transcript returned
+  if (!("jobId" in initial)) {
+    return initial;
+  }
+
+  // Long or generated video: poll until completed or failed
+  for (let attempt = 0; attempt &lt; maxPollAttempts; attempt += 1) {
+    await new Promise((resolve) =&gt; setTimeout(resolve, pollIntervalMs));
+    const job = await supadata.transcript.getJobStatus(initial.jobId);
+
+    if (job.status === "completed") {
+      if (!job.result) {
+        throw new Error(`Transcript job ${initial.jobId} completed without a result`);
+      }
+      return job.result;
+    }
+
+    if (job.status === "failed") {
+      throw new SupadataError({
+        error: job.error?.error ?? "internal-error",
+        message: job.error?.message ?? "Transcript job failed",
+        details: job.error?.details ?? "",
+        documentationUrl: job.error?.documentationUrl,
+      });
+    }
+  }
+
+  throw new Error(`Transcript job ${initial.jobId} timed out`);
+}</code></pre>
+
+        <p>
+          Notice how <code>"jobId" in initial</code> narrows the <code>TranscriptOrJobId</code>
+          union cleanly without unsafe type assertions.
+        </p>
+
+        <h2>Step 3: Convert Millisecond Chunks to <code>.srt</code> Subtitles</h2>
+
+        <p>
+          Supadata returns each segment as a <code>TranscriptChunk</code> where <code>offset</code> and
+          <code>duration</code> are measured in <strong>milliseconds</strong>. Add these formatting
+          helpers to <code>src/transcript.ts</code> to convert chunks into <code>.srt</code> format
+          in ~25 lines of TypeScript:
+        </p>
+
+        <pre><code>export function formatSrtTimestamp(ms: number): string {
+  const safeMs = Number.isFinite(ms) ? Math.max(0, Math.round(ms)) : 0;
+  const hours = Math.floor(safeMs / 3_600_000);
+  const minutes = Math.floor((safeMs % 3_600_000) / 60_000);
+  const seconds = Math.floor((safeMs % 60_000) / 1000);
+  const millis = safeMs % 1000;
+
+  return (
+    [
+      String(hours).padStart(2, "0"),
+      String(minutes).padStart(2, "0"),
+      String(seconds).padStart(2, "0"),
+    ].join(":") + `,${String(millis).padStart(3, "0")}`
+  );
+}
+
+export function formatTranscriptAsSrt(chunks: readonly TranscriptChunk[]): string {
+  const cues: string[] = [];
+  let index = 1;
+
+  for (const chunk of chunks) {
+    const text = chunk.text.replace(/\s+/g, " ").trim();
+    if (!text) continue;
+
+    const startMs = Number.isFinite(chunk.offset) ? Math.max(0, Math.round(chunk.offset)) : 0;
+    const durMs =
+      Number.isFinite(chunk.duration) &amp;&amp; chunk.duration &gt; 0 ? Math.round(chunk.duration) : 2500;
+    cues.push(
+      `${index}\n${formatSrtTimestamp(startMs)} --&gt; ${formatSrtTimestamp(startMs + durMs)}\n${text}`,
+    );
+    index += 1;
+  }
+
+  return cues.join("\n\n");
+}</code></pre>
+
+        <h2>Step 4: Combine Metadata + Transcript in One Runner</h2>
+
+        <p>
+          You can fetch video metadata alongside the transcript using
+          <code>supadata.metadata({ url })</code> and write a runnable entrypoint in
+          <code>src/index.ts</code>:
+        </p>
+
+        <pre><code>import { SupadataError } from "@supadata/js";
+import { createClient, fetchTranscriptWithPolling, formatTranscriptAsSrt } from "./transcript.js";
+
+async function run() {
+  const url = process.argv[2];
+  if (!url) {
+    throw new Error("Pass a YouTube URL as the first argument.");
+  }
+
+  const supadata = createClient();
+  const [metadata, transcript] = await Promise.all([
+    supadata.metadata({ url }),
+    fetchTranscriptWithPolling(supadata, { url, lang: "ja", mode: "auto" }),
+  ]);
+
+  const author =
+    metadata.author?.displayName || metadata.author?.username || "(unknown)";
+  console.log("Title:", metadata.title ?? "(untitled)");
+  console.log("Author:", author);
+  console.log("Available languages:", transcript.availableLangs.join(", "));
+
+  if (Array.isArray(transcript.content)) {
+    console.log("\n" + formatTranscriptAsSrt(transcript.content));
+  }
+}
+
+run().catch((err) =&gt; {
+  if (err instanceof SupadataError) {
+    console.error(`Supadata error [${err.error}]: ${err.message}`);
+  } else {
+    console.error(err);
+  }
+  process.exitCode = 1;
+});</code></pre>
+
+        <h2>Production Tips from Shipping Washicho</h2>
+
+        <p>
+          When we integrated this flow into <a href="https://washicho.com">Washicho</a> on
+          Cloudflare Workers, three practices made the biggest difference in cost and reliability:
+        </p>
+
+        <ol>
+          <li>
+            <strong>Cache transcripts at the edge first:</strong> Store normalized cue arrays in
+            Cloudflare KV keyed by <code>(videoId, lang)</code> so repeat imports by different
+            learners cost zero API credits.
+          </li>
+          <li>
+            <strong>Validate language matches:</strong> If you request <code>lang: "ja"</code> with
+            <code>mode: "native"</code>, check <code>transcript.lang</code> before accepting the
+            result — YouTube sometimes returns a fallback track when the target language is missing.
+          </li>
+          <li>
+            <strong>Set strict upstream timeouts:</strong> Inside serverless Workers, race SDK calls
+            against a timeout helper — or pass <code>signal: AbortSignal.timeout(10_000)</code> when
+            calling <code>https://api.supadata.ai/v1/transcript</code> directly via
+            <code>fetch</code> — and surface a clear fallback UI (such as letting learners upload an
+            <code>.srt</code> file) if captions are disabled.
+          </li>
+        </ol>
+
+        <h2>Try It Yourself</h2>
+
+        <ul>
+          <li>
+            Grab a free API key at
+            <a href="https://supadata.ai/r/P163KRWS" rel="sponsored noopener noreferrer" target="_blank"
+              >Supadata</a
+            >
+          </li>
+          <li>
+            Check out the complete starter template repo at
+            <a href="https://github.com/Schalkez/supadata-youtube-transcript-starter"
+              >Schalkez/supadata-youtube-transcript-starter</a
+            >
+            with unit tests and CLI support
+          </li>
+          <li>
+            See it live in action when importing Japanese YouTube lessons on
+            <a href="https://washicho.com">Washicho</a>
+          </li>
+        </ul>
+
+        <footer>
+          <span>Written for builders shipping edge video &amp; language-learning apps.</span>
+          <a href="https://supadata.ai/r/P163KRWS" rel="sponsored noopener noreferrer" target="_blank">
+            <img
+              src="https://supadata.ai/badge/powered-by-supadata-light-small.svg"
+              alt="Powered by Supadata"
+              width="193"
+              height="30"
+            />
+          </a>
+        </footer>
+      </article>
+    </main>
+  </body>
+</html>
