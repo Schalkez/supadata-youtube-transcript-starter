@@ -5,6 +5,8 @@ A minimal, production-ready TypeScript starter template for extracting video met
 Built with strict TypeScript, zero hardcoded secrets, automatic async job polling (`jobId` -> `getJobStatus`), and clean SRT subtitle export.
 
 > Powered by [Supadata](https://supadata.ai/r/P163KRWS)
+>
+> [![Powered by Supadata](https://supadata.ai/badge/powered-by-supadata-light-small.svg)](https://supadata.ai/r/P163KRWS)
 
 ## Features
 
